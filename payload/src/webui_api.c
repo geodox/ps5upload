@@ -1610,13 +1610,14 @@ static void r_proc_list(const char *b, size_t n, uint8_t *out, int fd) {
  * panel makes), so someone at the console can sign it in, pause it or sign it out without a
  * computer. Only status / enable / disable / logout / rename / renew and a device name pass, and
  * for a device the list turned away ("<device> tried to reach this PS5"): allow_add and
- * blocked_ignore with its address. The control server, its address, an auth key and the rest of
- * the allow-list stay the app's to set. Answers the node's status JSON. */
+ * blocked_ignore with its address; all_ports with on (true/false). The control server, its
+ * address, an auth key and the rest of the allow-list stay the app's to set. Answers the node's
+ * status JSON. */
 static void r_tailnet(const char *b, size_t n, uint8_t *out, int fd) {
     char op[20], host[64], ehost[160], ip[24], req[224];
     const uint8_t *t;
     size_t ol, tl;
-    int st, k;
+    int st, k, on = 0;
     if (n > 1024) {
         send_error(fd, 413, "too_large", 9);
         return;
@@ -1630,7 +1631,8 @@ static void r_tailnet(const char *b, size_t n, uint8_t *out, int fd) {
     }
     if (!op[0]) snprintf(op, sizeof op, "status");
     if (strcmp(op, "status") && strcmp(op, "enable") && strcmp(op, "disable") && strcmp(op, "logout") &&
-        strcmp(op, "rename") && strcmp(op, "renew") && strcmp(op, "allow_add") && strcmp(op, "blocked_ignore")) {
+        strcmp(op, "rename") && strcmp(op, "renew") && strcmp(op, "allow_add") && strcmp(op, "blocked_ignore") &&
+        strcmp(op, "all_ports")) {
         send_bad(fd, "bad_op");
         return;
     }
@@ -1648,6 +1650,13 @@ static void r_tailnet(const char *b, size_t n, uint8_t *out, int fd) {
         k = snprintf(req, sizeof req, "{\"op\":\"%s\",\"hostname\":\"%s\"}", op, ehost);
     else if (!strcmp(op, "allow_add") || !strcmp(op, "blocked_ignore"))
         k = snprintf(req, sizeof req, "{\"op\":\"%s\",\"ip\":\"%s\"}", op, ip);
+    else if (!strcmp(op, "all_ports")) {
+        if (webui_json_bool(b, n, "on", &on) != 1) {
+            send_bad(fd, "bad_request");
+            return;
+        }
+        k = snprintf(req, sizeof req, "{\"op\":\"all_ports\",\"on\":%s}", on ? "true" : "false");
+    }
     else
         k = snprintf(req, sizeof req, "{\"op\":\"%s\"}", op);
     if (k < 0 || (size_t)k >= sizeof req) {

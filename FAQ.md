@@ -203,6 +203,15 @@ next time it talks to the PS5 at home) and the ones you tick in the PS5's panel.
 my Tailscale network** is a choice you can make there; don't, if you share your tailnet with other
 people.
 
+**All ports (experimental, firmware 13.20 with Byepervisor-Reborn):** the switch on the PS5's own
+page (Settings › Tailscale) lets the devices on its list reach every port on the PS5 through
+Tailscale, not only Remote Play and PS5Upload: the PS5's FTP server, web servers of other payloads,
+debuggers. It is off by default. Turn it on only if you trust every device on the list: a debugger
+or FTP server gives full control of the console. The PS5 still turns away devices that aren't on its
+list. Run Byepervisor-Reborn first (then put the PS5 in rest mode and wake it, as it asks); until
+then the page says it is waiting for it. On any other firmware the switch says it isn't available,
+and Tailscale works as before.
+
 **Pause and renew:** the switch on the PS5's panel and in Settings › Tailscale pauses Tailscale and
 keeps the sign-in (it stays paused after a restart). **Sign out** forgets it, and the device may
 get a new address when it signs in again. When a key is about to expire, **Renew** signs in again

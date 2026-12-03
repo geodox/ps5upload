@@ -155,9 +155,12 @@ static void uninstall(uint64_t ifp) {
     if (thunk_is(q, k->thunk_sys, k->cave + 0x400))
         kw64(kt + k->thunk_sys, thunk_to(q, k->thunk_sys, k->ffclock_getcounter));
     usleep(300000); /* a CPU still inside the stub leaves it */
+    /* All of it, the ring too (packets were queued there): tn0_up checks the whole cave, so leaving
+     * the ring dirty would keep the next start (resume, a new helper) from installing again. The
+     * stub last: its magic marks an install until the ring is clean. */
     static uint8_t pg[4096];
     memset(pg, 0xcc, sizeof pg);
-    kwrite(cave, pg, STUB_LEN);
+    for (uint64_t a = k->cave_len; a > 0; a -= sizeof pg) kwrite(cave + a - sizeof pg, pg, sizeof pg);
     destroy_if();
 }
 

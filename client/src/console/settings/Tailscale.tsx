@@ -21,6 +21,17 @@ export interface ConsoleTailnet {
   peers?: { name: string; ip: string }[];
   /** Devices the list turned away lately (newest first). */
   blocked_recent?: { ip: string; name: string }[];
+  /** "All ports" (the helper's kernel tun): the setting, whether it runs, and why not ("fw", "hv",
+   *  "kernel", "sys"; "" when it runs or could). Missing from an older helper. */
+  all_ports?: { on: boolean; active: boolean; why: string };
+}
+
+/** Why "All ports" is on but not running, in words; null while it runs, is off, or from an older
+ *  helper. */
+export function allPortsLine(s: ConsoleTailnet): string | null {
+  const a = s.all_ports;
+  if (!s.enabled || !a?.on || a.active || !a.why) return null;
+  return t(a.why === "fw" || a.why === "hv" ? `cw_tn_all_ports_why_${a.why}` : "cw_tn_all_ports_why_other");
 }
 
 /** "<device> tried to reach this PS5 over Tailscale" for each device the list turned away. */
@@ -132,12 +143,15 @@ export function TailscaleSection() {
     [read],
   );
 
-  const run = async (op: "enable" | "disable" | "logout" | "renew" | "allow_add" | "blocked_ignore", ip?: string) => {
+  const run = async (
+    op: "enable" | "disable" | "logout" | "renew" | "allow_add" | "blocked_ignore" | "all_ports",
+    arg?: { ip: string } | { on: boolean },
+  ) => {
     setBusy(true);
     setErr(null);
     setAskOut(false);
     try {
-      setSt(await call<ConsoleTailnet>("/api/tailnet", ip ? { op, ip } : { op }));
+      setSt(await call<ConsoleTailnet>("/api/tailnet", { op, ...arg }));
     } catch {
       setErr(t("cw_tn_err_change"));
     } finally {
@@ -215,7 +229,7 @@ export function TailscaleSection() {
                 className="cw-focusable cw-button cw-msg-action"
                 data-action="tailscale-allow"
                 disabled={busy}
-                onClick={() => void run("allow_add", b.ip)}
+                onClick={() => void run("allow_add", { ip: b.ip })}
               >
                 <span>{t("cw_tn_allow")}</span>
               </button>
@@ -224,12 +238,34 @@ export function TailscaleSection() {
                 className="cw-focusable cw-button cw-msg-action"
                 data-action="tailscale-ignore"
                 disabled={busy}
-                onClick={() => void run("blocked_ignore", b.ip)}
+                onClick={() => void run("blocked_ignore", { ip: b.ip })}
               >
                 <span>{t("cw_tn_ignore")}</span>
               </button>
             </div>
           ))}
+          {on && st.all_ports ? (
+            <div className="cw-setting">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={st.all_ports.on}
+                disabled={busy}
+                className="cw-focusable cw-button"
+                data-action="tailscale-all-ports"
+                onClick={() => void run("all_ports", { on: !st.all_ports?.on })}
+              >
+                <span>{t("cw_tn_all_ports")}</span>
+                <span className={`cw-tag${st.all_ports.on ? " is-on" : ""}`}>
+                  {t(st.all_ports.on ? "cw_settings_on" : "cw_settings_off")}
+                </span>
+              </button>
+              {/* why it does not run, in place of what it does (and that debuggers open up) */}
+              <p className="cw-dim cw-setting-note">
+                {allPortsLine(st) ?? t("cw_tn_all_ports_note")}
+              </p>
+            </div>
+          ) : null}
           {on && st.state === "running" ? (
             <div className="cw-setting">
               <button

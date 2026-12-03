@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import en from "../locales/en.json";
 import { t } from "../strings";
 import {
+  allPortsLine,
   blockedLines,
   TAILNET_IDLE_POLL_MS,
   TAILNET_POLL_MS,
@@ -32,6 +33,26 @@ describe("console page › Tailscale › turned away", () => {
     expect(blockedLines({ enabled: true, state: "running", allow_mode: "listed" })).toEqual([]);
     expect(en.cw_tn_allow).toBe("Allow");
     expect(en.cw_tn_ignore).toBe("Ignore");
+  });
+});
+
+describe("console page › Tailscale › all ports", () => {
+  const st = { enabled: true, state: "running" };
+  it("says nothing while it is off, or from a helper without it", () => {
+    expect(allPortsLine(st)).toBeNull();
+    expect(allPortsLine({ ...st, all_ports: { on: false, active: false, why: "" } })).toBeNull();
+    // Tailscale itself off: the switch is not shown either
+    expect(allPortsLine({ ...st, enabled: false, all_ports: { on: true, active: true, why: "" } })).toBeNull();
+  });
+
+  it("says why it does not run, and nothing while it runs", () => {
+    expect(allPortsLine({ ...st, all_ports: { on: true, active: true, why: "" } })).toBeNull();
+    expect(allPortsLine({ ...st, all_ports: { on: true, active: false, why: "fw" } })).toBe(t("cw_tn_all_ports_why_fw"));
+    expect(allPortsLine({ ...st, all_ports: { on: true, active: false, why: "hv" } })).toBe(t("cw_tn_all_ports_why_hv"));
+    expect(t("cw_tn_all_ports_why_hv")).toContain("rest mode");
+    // the kernel changed by another tool, a failed setup, or a code from a newer helper: one line
+    for (const why of ["kernel", "sys", "later"])
+      expect(allPortsLine({ ...st, all_ports: { on: true, active: false, why } })).toBe(t("cw_tn_all_ports_why_other"));
   });
 });
 
@@ -124,6 +145,11 @@ describe("console page › Tailscale", () => {
       "cw_tn_err",
       "cw_tn_err_dns",
       "cw_tn_err_change",
+      "cw_tn_all_ports",
+      "cw_tn_all_ports_note",
+      "cw_tn_all_ports_why_fw",
+      "cw_tn_all_ports_why_hv",
+      "cw_tn_all_ports_why_other",
     ];
     for (const k of keys)
       expect((en as Record<string, string>)[k], k).toBeTruthy();
