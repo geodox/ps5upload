@@ -144,16 +144,24 @@ static void destroy_if(void) {
 
 /* Undo a stub at the cave: lo1 back to looutput, both thunks to their own targets, the cave back
  * to int3, lo1 destroyed. `ifp` 0 when unknown (a left-over install: the stub's d_ifp). */
-static void uninstall(uint64_t ifp) {
+/* lo1 back to looutput and both thunks to their own targets: nothing enters the stub after this.
+ * Each only while it still points at the stub, so it is safe to repeat. */
+static void unhook(uint64_t ifp) {
     const kernel_t *k = g_k;
-    uint64_t kt = g_kt, cave = kt + k->cave;
-    if (!ifp) ifp = kr64(cave + D(D_IFP));
+    uint64_t kt = g_kt;
     if (ifp && kr64(ifp + k->if_output) == kt + k->thunk_out) kw64(ifp + k->if_output, kt + k->thunk_looutput);
     uint64_t q = kr64(kt + k->thunk_out);
     if (thunk_is(q, k->thunk_out, k->cave)) kw64(kt + k->thunk_out, thunk_to(q, k->thunk_out, k->ifdead_output));
     q = kr64(kt + k->thunk_sys);
     if (thunk_is(q, k->thunk_sys, k->cave + 0x400))
         kw64(kt + k->thunk_sys, thunk_to(q, k->thunk_sys, k->ffclock_getcounter));
+}
+
+static void uninstall(uint64_t ifp) {
+    const kernel_t *k = g_k;
+    uint64_t cave = g_kt + k->cave;
+    if (!ifp) ifp = kr64(cave + D(D_IFP));
+    unhook(ifp);
     usleep(300000); /* a CPU still inside the stub leaves it */
     /* All of it, the ring too (packets were queued there): tn0_up checks the whole cave, so leaving
      * the ring dirty would keep the next start (resume, a new helper) from installing again. The
@@ -327,6 +335,12 @@ void tn0_counters(uint64_t *queued, uint64_t *dropped) {
     uint64_t cave = g_kt + g_k->cave;
     *queued = kr64(cave + D(D_COUNT));
     *dropped = kr64(cave + D(D_DROPS));
+}
+
+void tn0_unhook(void) {
+    if (!g_up) return;
+    unhook(g_ifp);
+    fprintf(stderr, "[tn0] unhooked\n");
 }
 
 void tn0_down(void) {

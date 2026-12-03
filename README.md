@@ -1,5 +1,90 @@
 # ps5upload
 
+> [!CAUTION]
+> **Developer reference only.** This is the `tailnet-tn0` branch of a fork: an experiment that was
+> not merged upstream ([phantomptr/ps5upload#1069](https://github.com/phantomptr/ps5upload/pull/1069)).
+> It patches the PS5's running kernel. Don't run it on a console you care about, and don't use it
+> in place of the official [PS5Upload releases](https://github.com/phantomptr/ps5upload/releases).
+> The rest of this README is upstream's and describes PS5Upload itself.
+
+## About this branch: "All ports" over Tailscale (tn0)
+
+**Goal.** PS5Upload's built-in Tailscale only lets the allowed devices reach Remote Play and
+PS5Upload. This branch lets them reach **every port** on the PS5 (its FTP server, web servers of
+other payloads, debuggers) by giving the console's kernel a network interface for the tailnet.
+
+**How it works.** It only runs on firmware 13.20 after Byepervisor-Reborn has run.
+- **Interface:** the helper clones `lo1` and makes it route instead of loop (no `IFF_LOOPBACK`,
+  MTU 1280, the node's address on `100.64.0.0/10`).
+- **Outbound:** a 4 KiB stub (`payload/src/tn0_stub.S`) is copied into an unused int3 run of
+  kernel `.text` (`.text+0x130000`), which Byepervisor-Reborn leaves writable. `lo1`'s `if_output`
+  reaches it through the retargeted Clang CFI thunk of `ifdead_output`. The stub copies each IPv4
+  packet into a 256 × 2 KiB ring.
+- **Reading the ring:** syscall 241 (`ffclock_getcounter`, an ENOSYS stub on the PS5) has its thunk
+  retargeted to a blocking, batched reader. The helper's reader thread hands the packets to the
+  tailnet node.
+- **Inbound:** packets from peers go to the kernel through a raw `IP_HDRINCL` socket addressed
+  to the console itself, so `lo0` loops them into IP input.
+- **Gate:** the tailnet core filters inbound traffic (`tn_config.filter_inbound`). A new TCP or
+  UDP flow needs both the ACL and the PS5's device list. UDP replies pass only for flows the console
+  opened, and ICMP echo requests need the filter. With a kernel stack behind `packet_cb`, lwIP takes
+  only its own TCP connections (it used to answer every other one with a RST).
+
+**Safety checks.**
+- **Before installing:** Byepervisor-Reborn's mark in kernel data is checked before any `.text`
+  read (reading `.text` under the hypervisor panics). Every patch site is checked byte for byte
+  first: both thunks, `sysent[241]`, and the whole cave must be int3. Any mismatch is a refusal,
+  never a write.
+- **Restore:** a left-over install from a crashed helper is removed first. `tn0_down` restores
+  everything and clears the whole cave.
+- **Locking:** all kernel reads and writes go through the helper's `kernel_rw_lock`.
+
+**Controls.**
+- **Console page:** an **All ports** switch on the PS5's Settings › Tailscale page. It is off by
+  default and says why it isn't running (firmware, waiting for Byepervisor-Reborn, could not
+  start).
+- **Setting:** `"all_ports"` in `/data/ps5upload/tailnet/settings.json`.
+- **Web API:** `{"op":"all_ports","on":…}` on the console's `/api/tailnet`. Its status JSON has
+  `all_ports: {on, active, why, queued, dropped}`.
+
+**Verified on a 13.20 console.**
+- tn0 came up on `lo1`, and FTP on port 2121 worked over Tailscale, passive data included.
+- A payload's web server (port 8084) answered over Tailscale.
+- Sending the helper again took tn0 down in the old instance and up in the new one.
+- The switch went off and on again in the same boot. The first version left the cave dirty; this
+  branch fixes it.
+- Rust tests, client tests, and the tailnet core's tests under ASan + UBSan pass.
+
+**Known issues.**
+- **Rest mode:** a console that went to rest with tn0 installed never woke and had to be forced
+  off (a full boot removes every kernel change). This branch now unhooks tn0 at the first sign of
+  rest, removes it on its own thread, and installs it again after the wake. **That fix is built but
+  not tested on a console.**
+- **Firmware:** 13.20 only. Other firmware would need its own verified offset table (`K1320` in
+  `payload/src/tn0.c`).
+- **Exposure:** while it runs, every service on the console is reachable from the allowed devices,
+  including debuggers with full control.
+- **Turning it off:** use the switch, or set `"all_ports": false` in the settings file. If a
+  console hangs on wake, hold the power button until the second beep.
+
+**Why it wasn't merged.** The maintainer declined in #1069:
+- **Risk:** live kernel patches in a helper that runs on every user's console are too risky.
+- **Testing:** they can't test 13.20.
+
+Upstream is instead adding user-space forwarding of chosen TCP ports (or all TCP ports) on any
+firmware, behind the same ACL and device list. Anything that truly needs the kernel belongs in a
+separate payload. That payload should keep the inbound filter and should not start a second
+tailnet node.
+
+**Where the code is.**
+- **Kernel tun:** `payload/src/tn0.c`, `payload/src/tn0_stub.S`, `payload/include/tn0.h`.
+- **Helper side:** `payload/src/tailnet_node.c`, plus the `all_ports` op in
+  `payload/src/webui_api.c`.
+- **Tailnet core:** the inbound filter in `tailnet/src/dp.c` and `tailnet/src/ip.c`, and the lwIP
+  change in `tailnet/src/fwd.c`. Tests are in `tailnet/tests/`.
+- **Console page:** `client/src/console/settings/Tailscale.tsx`, with its strings in
+  `client/src/i18n/locales/`.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/png/lockup-horizontal-white.png" />

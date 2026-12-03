@@ -87,12 +87,14 @@ static atomic_int g_down_pending, g_down_errno;
 static atomic_int g_down_taken;
 static char g_down_what[160]; /* under g_msg_mu */
 /* "All ports" (tn0.h). g_tun: the running node hands its packets to tn0, whose outbound side a
- * reader thread drains into the node; g_tun_why: why not, with the setting on (TN0_E_*). Under
- * g_mu. g_self4: the node's address from its netmap (set on the node's thread), applied to lo1 by
- * the reader. */
-static int g_tun, g_tun_why;
+ * reader thread drains into the node; g_tun_why: why not, with the setting on (TN0_E_*);
+ * g_node_tun: the node was started that way (it serves nothing itself, so it must start again
+ * once tn0 is gone). Under g_mu. g_tun_unhooked: tn0 unhooked for rest mode, tn0_down still to
+ * come (tun_follow). g_self4: the node's address from its netmap (set on the node's thread),
+ * applied to lo1 by the reader. */
+static int g_tun, g_tun_why, g_node_tun;
 static pthread_t g_tun_thr;
-static atomic_int g_tun_stop;
+static atomic_int g_tun_stop, g_tun_unhooked;
 static _Atomic uint32_t g_self4;
 
 void tailnet_node_set_dir(const char *dir) {
@@ -418,8 +420,9 @@ static void *tun_reader(void *arg) {
             addr = want; /* a failure is logged by tn0, not retried in a loop */
         }
         long n = tn0_read(buf, sizeof buf, 200000); /* wakes at least every 200 ms to see g_tun_stop */
-        if (n < 0) {
-            if (!failed++) fprintf(stderr, "[tailnet] all ports: reading the kernel's packets failed\n");
+        if (n < 0) { /* unhooked for rest mode: syscall 241 is ENOSYS again until tun_follow */
+            if (!atomic_load(&g_tun_unhooked) && !failed++)
+                fprintf(stderr, "[tailnet] all ports: reading the kernel's packets failed\n");
             usleep(200000);
             continue;
         }
@@ -455,6 +458,7 @@ static int start_locked(const char *authkey) {
     cfg.cb = on_event;
     g_tun = 0;
     g_tun_why = TN0_OK;
+    atomic_store(&g_tun_unhooked, 0);
     if (g_set.all_ports) {
         g_tun_why = tn0_up();
         g_tun = g_tun_why == TN0_OK;
@@ -497,6 +501,7 @@ static int start_locked(const char *authkey) {
     fprintf(stderr, "[tailnet] started (%zu KiB)%s%s\n", tn_memory_footprint(c) / 1024,
             g_tun ? ", all ports (kernel tun)" : "", g_paused ? ", paused until the console has settled" : "");
     g_ctx = c;
+    g_node_tun = g_tun;
     /* The console's rest/wake tracking (power_phase) decides when it comes back, never the core on
      * its own; two control errors in a row also count as the network going away (what the PS5
      * showed in the seconds before it froze for a rest it did not announce). */
@@ -522,7 +527,7 @@ static void push_derp_locked(void) {
     (void)tn_set_derp_addrs(g_ctx, g_set.derp, g_set.n_derp);
 }
 
-static void *tun_recheck(void *arg);
+static void *tun_follow(void *arg);
 
 int tailnet_node_set_paused(int paused) {
     /* Never wait here: the caller is the wake watchdog, and a start or stop holding g_mu can take a
@@ -532,13 +537,22 @@ int tailnet_node_set_paused(int paused) {
     if (paused != g_paused) {
         g_paused = paused;
         if (g_ctx) {
+            pthread_t t;
             if (paused) {
                 tn_pause(g_ctx);
+                /* Out of the kernel's way before it rests: unhook now (a few writes), the rest of
+                 * tn0_down on its own thread (it waits, and joins the reader). */
+                if (g_tun && !atomic_load(&g_tun_unhooked)) {
+                    tn0_unhook();
+                    atomic_store(&g_tun_unhooked, 1);
+                    if (pthread_create(&t, NULL, tun_follow, NULL) == 0) pthread_detach(t);
+                }
             } else {
                 tn_resume(g_ctx); /* also ends a down episode of the core */
                 atomic_store(&g_down_taken, 0);
-                pthread_t t;
-                if (g_set.all_ports && !g_tun && pthread_create(&t, NULL, tun_recheck, NULL) == 0) pthread_detach(t);
+                /* A node without its tun (taken out for the rest, or not up yet): tun_follow. */
+                if (!g_tun && (g_node_tun || g_set.all_ports) && pthread_create(&t, NULL, tun_follow, NULL) == 0)
+                    pthread_detach(t);
             }
             fprintf(stderr, "[tailnet] %s\n",
                     paused ? "paused: the console is going to rest or still waking (no sockets until it settles)"
@@ -650,16 +664,28 @@ static void stop_locked(void) {
     tn_destroy(c);
     if (g_tun) tn0_down();
     g_tun = 0;
+    g_node_tun = 0;
+    atomic_store(&g_tun_unhooked, 0);
 }
 
-/* After a wake: "All ports" is on but the node serves the usual ports, and tn0 can run now
- * (Byepervisor-Reborn finishes on a wake from rest): start the node again under it. Its own
- * thread: a restart holds g_mu for a while, and the wake watchdog never waits for it. */
-static void *tun_recheck(void *arg) {
+/* "All ports" across rest mode, on its own thread (the wake watchdog never waits for g_mu):
+ *  - unhooked for rest (tailnet_node_set_paused): take tn0 out for good, the reader first;
+ *  - awake: a node started for tn0 that has lost it starts again (under tn0 when it can come up,
+ *    else on the usual ports), and so does one serving the usual ports once tn0 can run
+ *    (Byepervisor-Reborn finishes on a wake from rest). */
+static void *tun_follow(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_mu);
-    if (g_ctx && g_set.all_ports && !g_tun && !g_paused && tn0_check() == TN0_OK) {
-        fprintf(stderr, "[tailnet] all ports available now: starting again\n");
+    if (g_tun && atomic_load(&g_tun_unhooked)) {
+        atomic_store(&g_tun_stop, 1);
+        pthread_join(g_tun_thr, NULL);
+        tn0_down();
+        g_tun = 0;
+        atomic_store(&g_tun_unhooked, 0);
+        fprintf(stderr, "[tailnet] all ports out of the kernel for rest mode: back when the console wakes\n");
+    }
+    if (g_ctx && !g_tun && !g_paused && (g_node_tun || (g_set.all_ports && tn0_check() == TN0_OK))) {
+        fprintf(stderr, "[tailnet] all ports: starting again\n");
         stop_locked();
         (void)start_locked(NULL);
     }

@@ -54,6 +54,12 @@ long tn0_read(uint8_t *buf, uint32_t cap, uint32_t timeout_us);
 int tn0_inject(const uint8_t *pkt, size_t len);
 /* Packets queued by the stub and dropped by it (ring full, not IPv4) since tn0_up. */
 void tn0_counters(uint64_t *queued, uint64_t *dropped);
+/* Before rest mode: point lo1's if_output and both thunks back at their own code, at once (a few
+ * kernel writes, no wait), so nothing in the kernel enters the stub any more. A console that went
+ * to rest with tn0 installed never woke (FW 13.20). tn0_read then fails (ENOSYS) and lo1 just loops
+ * back; tn0_down still has to follow (it waits for a CPU still in the stub, then clears the cave).
+ * No-op when not up. */
+void tn0_unhook(void);
 /* Uninstall; no-op when not up. */
 void tn0_down(void);
 int tn0_is_up(void);
